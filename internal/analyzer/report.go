@@ -39,11 +39,12 @@ type ReportData struct {
 		AvgReqLatencyMs float64 `json:"avgReqLatencyMs"`
 		AvgIdleGapMs    float64 `json:"avgIdleGapMs"`
 	} `json:"summary"`
-	Histogram         []HistBucket    `json:"histogram"`
-	SQLTypes          []SQLTypeStat   `json:"sqlTypes"`
+	Histogram          []HistBucket    `json:"histogram"`
+	SQLTypes           []SQLTypeStat   `json:"sqlTypes"`
 	SignatureBreakdown []SignatureStat `json:"signatureBreakdown"`
-	SlowTxns          []TxnDetail     `json:"slowTxns"`
-	AllTxns           []TxnDetail     `json:"allTxns"`
+	ClientBreakdown    []ClientStat    `json:"clientBreakdown"`
+	SlowTxns           []TxnDetail     `json:"slowTxns"`
+	AllTxns            []TxnDetail     `json:"allTxns"`
 }
 
 // GenerateReport generates an HTML report from statistics
@@ -91,6 +92,7 @@ func buildReportData(stats *Stats, serverAddr, clientAddr string, slowThresholdM
 	data.Histogram = stats.Histogram
 	data.SQLTypes = stats.SQLTypes
 	data.SignatureBreakdown = stats.SignatureBreakdown
+	data.ClientBreakdown = stats.ClientBreakdown
 	data.SlowTxns = stats.SlowTxns
 	data.AllTxns = stats.AllTxns
 

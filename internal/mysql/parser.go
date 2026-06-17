@@ -6,6 +6,99 @@ import (
 	"time"
 )
 
+// HandshakeInfo holds parsed MySQL server handshake information.
+type HandshakeInfo struct {
+	ConnectionID     uint32
+	ServerVersion    string
+	CapabilityFlags  uint32
+	SupportsSSL      bool
+	IsMySQL57Plus    bool
+}
+
+// ParseHandshake extracts the MySQL connection_id and capability flags from the server greeting packet.
+// Server Greeting format:
+//
+//	[1: protocol_version=0x0a] [N: server_version\0] [4: connection_id]
+//	[8: auth_data] [1: filler] [2: cap_flags_lower] [1: charset] [2: status] [2: cap_flags_upper] ...
+func ParseHandshake(payload []byte) (*HandshakeInfo, bool) {
+	if len(payload) < 1 || payload[0] != 0x0a {
+		return nil, false
+	}
+	// Find null-terminated server version string starting at offset 1
+	versionEnd := 1
+	for versionEnd < len(payload) && payload[versionEnd] != 0 {
+		versionEnd++
+	}
+	serverVersion := string(payload[1:versionEnd])
+
+	// connection_id is the 4 bytes after the null terminator
+	connIDOffset := versionEnd + 1
+	if connIDOffset+4 > len(payload) {
+		return nil, false
+	}
+	connID := binary.LittleEndian.Uint32(payload[connIDOffset : connIDOffset+4])
+
+	// Parse capability flags (offset from connID: +4 for connID +8 for auth-data-part1 +1 filler = +13)
+	capLowOffset := connIDOffset + 4 + 8 + 1 // = versionEnd + 14
+	capHighOffset := capLowOffset + 2 + 1 + 2 // +cap_low +charset +status = versionEnd + 19
+
+	if capLowOffset+2 > len(payload) || capHighOffset+2 > len(payload) {
+		return nil, false
+	}
+	capLow := binary.LittleEndian.Uint16(payload[capLowOffset : capLowOffset+2])
+	capHigh := binary.LittleEndian.Uint16(payload[capHighOffset : capHighOffset+2])
+	capFlags := uint32(capLow) | uint32(capHigh)<<16
+
+	major, minor, verOK := parseVersion(serverVersion)
+	is57Plus := verOK && (major > 5 || (major == 5 && minor >= 7))
+
+	return &HandshakeInfo{
+		ConnectionID:    connID,
+		ServerVersion:   serverVersion,
+		CapabilityFlags: capFlags,
+		SupportsSSL:     capFlags&CLIENT_SSL != 0,
+		IsMySQL57Plus:   is57Plus,
+	}, true
+}
+
+// parseVersion extracts major.minor from a MySQL version string like "5.7.35-log".
+func parseVersion(version string) (major, minor int, ok bool) {
+	dot1 := indexByte(version, '.')
+	if dot1 < 0 {
+		return 0, 0, false
+	}
+	major = parseInt(version[:dot1])
+	rest := version[dot1+1:]
+	dot2 := indexByte(rest, '.')
+	if dot2 < 0 {
+		return 0, 0, false
+	}
+	minor = parseInt(rest[:dot2])
+	return major, minor, true
+}
+
+func indexByte(s string, b byte) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] == b {
+			return i
+		}
+	}
+	return -1
+}
+
+func parseInt(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			n = n*10 + int(c-'0')
+		} else {
+			break
+		}
+	}
+	return n
+}
+
 // Direction indicates packet direction
 type Direction int
 
@@ -90,16 +183,11 @@ func ParseClientPacket(pkt *MySQLPacket) *ParsedQuery {
 	cmd := pkt.Payload[0]
 	switch cmd {
 	case COM_QUERY:
-		if len(pkt.Payload) < 2 {
+		if len(pkt.Payload) < 3 {
 			return nil
 		}
-		// MySQL 5.7+ COM_QUERY includes a 2-byte flags field after the command byte.
-		// Skip it when it doesn't look like printable SQL.
-		sqlData := pkt.Payload[1:]
-		if len(sqlData) >= 2 && (sqlData[0] == 0x00 || sqlData[1] < 0x20) {
-			sqlData = sqlData[2:]
-		}
-		sql := string(sqlData)
+		// MySQL 5.7+: skip 1-byte command + 2-byte flags
+		sql := string(pkt.Payload[3:])
 		return &ParsedQuery{
 			Timestamp: pkt.Timestamp,
 			CmdType:   COM_QUERY,
@@ -107,7 +195,7 @@ func ParseClientPacket(pkt *MySQLPacket) *ParsedQuery {
 		}
 
 	case COM_STMT_PREPARE:
-		if len(pkt.Payload) < 2 {
+		if len(pkt.Payload) < 3 {
 			return nil
 		}
 		sql := string(pkt.Payload[1:])

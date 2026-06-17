@@ -37,10 +37,11 @@ type Stats struct {
 	P95IdleGapMs    float64
 	P99IdleGapMs    float64
 
-	Histogram         []HistBucket
-	SQLTypes          []SQLTypeStat
+	Histogram          []HistBucket
+	SQLTypes           []SQLTypeStat
 	SignatureBreakdown []SignatureStat
-	SlowTxns          []TxnDetail
+	ClientBreakdown    []ClientStat
+	SlowTxns           []TxnDetail
 	AllTxns           []TxnDetail
 
 	CaptureStart time.Time
@@ -81,6 +82,19 @@ type SignatureStat struct {
 	ExplicitPct float64 `json:"explicitPct"`
 }
 
+// ClientStat holds per-client-IP statistics
+type ClientStat struct {
+	ClientIP      string  `json:"clientIP"`
+	Count         int     `json:"count"`
+	AvgMs         float64 `json:"avgMs"`
+	P50Ms         float64 `json:"p50Ms"`
+	P95Ms         float64 `json:"p95Ms"`
+	P99Ms         float64 `json:"p99Ms"`
+	MaxMs         float64 `json:"maxMs"`
+	SlowPct       float64 `json:"slowPct"`
+	ExplicitPct   float64 `json:"explicitPct"`
+}
+
 // StmtTiming holds per-statement timing within a transaction
 type StmtTiming struct {
 	SQL              string  `json:"sql"`
@@ -106,6 +120,7 @@ type TxnDetail struct {
 	TotalGapMs  float64      `json:"totalGapMs"`
 	Signature   string       `json:"signature"`
 	Tables      string       `json:"tables"`
+	ClientIP    string       `json:"clientIP"`
 }
 
 // ComputeStats computes statistics from a list of transactions
@@ -177,6 +192,9 @@ func ComputeStats(txns []*Transaction, slowThresholdMs float64) *Stats {
 	// Signature breakdown
 	stats.SignatureBreakdown = computeSignatureStats(txns, slowThresholdMs)
 
+	// Client IP breakdown
+	stats.ClientBreakdown = computeClientStats(txns, slowThresholdMs)
+
 	// Per-request timing aggregates
 	collectStmtTimings(txns, stats)
 
@@ -193,13 +211,15 @@ func ComputeStats(txns []*Transaction, slowThresholdMs float64) *Stats {
 		return stats.SlowTxns[i].LatencyMs > stats.SlowTxns[j].LatencyMs
 	})
 
-	// All transactions (limited to first 5000 for performance)
-	maxAll := 5000
+	// All transactions (limited to 2000 for performance; StmtTimings stripped)
+	maxAll := 2000
 	if len(txns) > maxAll {
 		txns = txns[:maxAll]
 	}
 	for _, t := range txns {
-		stats.AllTxns = append(stats.AllTxns, txnToDetail(t))
+		detail := txnToDetail(t)
+		detail.StmtTimings = nil // strip heavy nested data from bulk list
+		stats.AllTxns = append(stats.AllTxns, detail)
 	}
 
 	return stats
@@ -415,6 +435,55 @@ func computeSignatureStats(txns []*Transaction, slowThresholdMs float64) []Signa
 	return result
 }
 
+func computeClientStats(txns []*Transaction, slowThresholdMs float64) []ClientStat {
+	clientMap := make(map[string][]*Transaction)
+	for _, t := range txns {
+		if t.ClientIP != "" {
+			clientMap[t.ClientIP] = append(clientMap[t.ClientIP], t)
+		}
+	}
+
+	var result []ClientStat
+	for ip, clientTxns := range clientMap {
+		latencies := make([]float64, len(clientTxns))
+		for i, t := range clientTxns {
+			latencies[i] = t.LatencyMs
+		}
+		sort.Float64s(latencies)
+
+		var sum float64
+		var slowCount, explicitCount int
+		for _, t := range clientTxns {
+			sum += t.LatencyMs
+			if t.LatencyMs > slowThresholdMs {
+				slowCount++
+			}
+			if t.Mode == TxnExplicit {
+				explicitCount++
+			}
+		}
+
+		n := len(clientTxns)
+		stat := ClientStat{
+			ClientIP:      ip,
+			Count:         n,
+			AvgMs:         roundTo2(sum / float64(n)),
+			P50Ms:         roundTo2(percentile(latencies, 50)),
+			P95Ms:         roundTo2(percentile(latencies, 95)),
+			P99Ms:         roundTo2(percentile(latencies, 99)),
+			MaxMs:         roundTo2(latencies[n-1]),
+			SlowPct:       roundTo2(float64(slowCount) / float64(n) * 100),
+			ExplicitPct:   roundTo2(float64(explicitCount) / float64(n) * 100),
+		}
+		result = append(result, stat)
+	}
+
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].Count > result[j].Count
+	})
+	return result
+}
+
 func txnToDetail(t *Transaction) TxnDetail {
 	var fullSQL string
 	var previews []string
@@ -492,6 +561,7 @@ func txnToDetail(t *Transaction) TxnDetail {
 		TotalGapMs:  roundTo2(totalGapMs),
 		Signature:   t.Signature,
 		Tables:      strings.Join(tables, ", "),
+		ClientIP:    t.ClientIP,
 	}
 }
 

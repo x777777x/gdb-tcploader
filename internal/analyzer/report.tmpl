@@ -78,6 +78,19 @@ tr:hover td { background: rgba(88, 166, 255, 0.05); }
 .filter-bar button { background: var(--accent); color: #000; border: none; border-radius: 6px; padding: 6px 16px; font-size: 13px; cursor: pointer; font-weight: 500; }
 .filter-bar button:hover { opacity: 0.9; }
 
+/* Column Toggle */
+.col-toggle { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.col-toggle label { display: flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; user-select: none; }
+.col-toggle input[type="checkbox"] { accent-color: var(--accent); }
+
+/* Pagination */
+.pagination { display: flex; gap: 8px; align-items: center; margin-top: 12px; font-size: 13px; }
+.pagination button { background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 4px; padding: 4px 12px; cursor: pointer; }
+.pagination button:hover:not(:disabled) { background: var(--accent); color: #000; }
+.pagination button:disabled { opacity: 0.3; cursor: default; }
+.pagination .info { color: var(--text-muted); }
+.pagination select { background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 4px; padding: 4px 8px; }
+
 /* Expand/collapse for statement timings */
 .expand-btn {
   background: none; border: none; color: var(--accent);
@@ -252,10 +265,36 @@ tr:hover td { background: rgba(88, 166, 255, 0.05); }
   </div>
 </div>
 
+<!-- Client Breakdown -->
+<div class="section">
+  <h2>By Client IP</h2>
+  <div class="filter-bar">
+    <input type="text" id="clientFilter" placeholder="Filter by IP...">
+    <button onclick="filterClientTable()">Filter</button>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th>Client IP</th>
+        <th>Count</th>
+        <th>Avg Latency</th>
+        <th>P50</th>
+        <th>P95</th>
+        <th>P99</th>
+        <th>Max</th>
+        <th>Slow %</th>
+        <th>Explicit %</th>
+      </tr></thead>
+      <tbody id="clientBody"></tbody>
+    </table>
+  </div>
+</div>
+
 <!-- Slow Transactions -->
 <div class="section">
-  <h2>Slow Transactions (&gt; <span id="slowThreshold">10</span>ms)</h2>
+  <h2>Slow Transactions</h2>
   <div class="filter-bar">
+    <input type="number" id="slowThresholdInput" placeholder="Min latency (ms)" style="width:120px;" value="10" min="0" step="0.5">
     <input type="text" id="slowFilter" placeholder="Filter SQL text...">
     <select id="slowTypeFilter">
       <option value="all">All Types</option>
@@ -275,6 +314,7 @@ tr:hover td { background: rgba(88, 166, 255, 0.05); }
     <table id="slowTable">
       <thead><tr>
         <th>Fingerprint</th>
+        <th>Client</th>
         <th>#</th>
         <th>Start Time</th>
         <th>Latency</th>
@@ -286,6 +326,7 @@ tr:hover td { background: rgba(88, 166, 255, 0.05); }
       <tbody id="slowBody"></tbody>
     </table>
   </div>
+  <div class="pagination" id="slowPagination"></div>
 </div>
 
 <!-- All Transactions -->
@@ -302,23 +343,29 @@ tr:hover td { background: rgba(88, 166, 255, 0.05); }
       <option value="UPDATE">UPDATE</option>
       <option value="DELETE">DELETE</option>
     </select>
+    <input type="text" id="allClientFilter" placeholder="Filter by IP..." style="width:150px;">
     <button onclick="filterAllTable()">Filter</button>
+  </div>
+  <div class="filter-bar">
+    <span style="color:var(--text-muted);font-size:12px;">Columns:</span>
+    <div class="col-toggle" id="colToggle">
+      <label><input type="checkbox" data-col="fingerprint" checked> Fingerprint</label>
+      <label><input type="checkbox" data-col="client"> Client</label>
+      <label><input type="checkbox" data-col="startTime"> Start Time</label>
+      <label><input type="checkbox" data-col="latencyMs" checked> Latency</label>
+      <label><input type="checkbox" data-col="sqlType" checked> Type</label>
+      <label><input type="checkbox" data-col="txnMode"> Txn Mode</label>
+      <label><input type="checkbox" data-col="stmtCount" checked> Stmt Count</label>
+      <label><input type="checkbox" data-col="sqlPreview" checked> SQL Preview</label>
+    </div>
   </div>
   <div class="table-wrap">
     <table id="allTable">
-      <thead><tr>
-        <th>Fingerprint</th>
-        <th>#</th>
-        <th>Start Time</th>
-        <th>Latency</th>
-        <th>Type</th>
-        <th>Txn Mode</th>
-        <th>Stmt Count</th>
-        <th>SQL Preview</th>
-      </tr></thead>
+      <thead id="allHead"></thead>
       <tbody id="allBody"></tbody>
     </table>
   </div>
+  <div class="pagination" id="allPagination"></div>
 </div>
 
 </div>
@@ -329,6 +376,34 @@ tr:hover td { background: rgba(88, 166, 255, 0.05); }
 // All data from Go backend is injected here as a JSON object
 // ============================================================
 const REPORT_DATA = /*__REPORT_DATA__*/ {}; /*__REPORT_DATA__*/
+
+// Column definitions for All Transactions table
+const ALL_COLS = {
+  fingerprint: { label: 'Fingerprint', cls: 'pattern-sig', render: t => {
+    const fp = t.signature ? formatSignature(t.signature) : '<span class="pattern-sig" style="color:var(--text-muted);">-</span>';
+    return `<button class="expand-btn" onclick="toggleStmtTimings(this)">+</button>${fp}`;
+  }},
+  client: { label: 'Client', cls: '', render: t => t.clientIP ? `<span class="mono">${escapeHtml(t.clientIP)}</span>` : '-' },
+  startTime: { label: 'Start Time', cls: 'mono', render: t => t.startTime },
+  latencyMs: { label: 'Latency', cls: '', render: t => {
+    const cls = latencyClass(t.latencyMs);
+    return cls ? `<span class="${cls} mono">${t.latencyMs.toFixed(2)}ms</span>` : `<span class="mono">${t.latencyMs.toFixed(2)}ms</span>`;
+  }},
+  sqlType: { label: 'Type', cls: '', render: t => `<span class="sql-tag ${sqlTagClass(t.sqlType)}">${t.sqlType}</span>` },
+  txnMode: { label: 'Txn Mode', cls: '', render: t => `<span class="tag-${t.txnMode}">${t.txnMode === 'explicit' ? 'Explicit' : 'Autocommit'}</span>` },
+  stmtCount: { label: 'Stmt Count', cls: '', render: t => `${t.stmtCount}` },
+  sqlPreview: { label: 'SQL Preview', cls: 'mono', render: t => {
+    const safe = escapeHtml(t.sqlFull);
+    return `<span style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safe}">${escapeHtml(t.sqlPreview)}</span>`;
+  }}
+};
+
+const DEFAULT_COLS = ['fingerprint', 'latencyMs', 'sqlType', 'stmtCount', 'sqlPreview'];
+const PAGE_SIZE_DEFAULT = 200;
+let allPage = 1;
+let allPageSize = PAGE_SIZE_DEFAULT;
+let slowPage = 1;
+let slowPageSize = PAGE_SIZE_DEFAULT;
 
 // ============================================================
 // Chart Drawing (no external dependencies)
@@ -436,8 +511,109 @@ function sqlTagClass(type) {
 
 function latencyClass(ms) {
   if (ms > 100) return 'critical';
-  if (ms > REPORT_DATA.meta.slowThresholdMs) return 'slow';
+  if (ms > getSlowThreshold()) return 'slow';
   return '';
+}
+
+function getSlowThreshold() {
+  const v = parseFloat(document.getElementById('slowThresholdInput').value);
+  return isNaN(v) ? REPORT_DATA.meta.slowThresholdMs : v;
+}
+
+function getActiveCols() {
+  const cols = [];
+  document.querySelectorAll('#colToggle input[type="checkbox"]').forEach(cb => {
+    if (cb.checked) cols.push(cb.dataset.col);
+  });
+  return cols.length > 0 ? cols : DEFAULT_COLS;
+}
+
+function renderAllHead() {
+  const cols = getActiveCols();
+  const head = document.getElementById('allHead');
+  let html = '<tr>';
+  cols.forEach(c => {
+    html += `<th>${ALL_COLS[c].label}</th>`;
+  });
+  html += '</tr>';
+  head.innerHTML = html;
+
+  // Also sync slow table columns
+  const slowHead = document.querySelector('#slowTable thead tr');
+  if (slowHead) {
+    let slowHtml = '';
+    cols.forEach(c => {
+      slowHtml += `<th>${ALL_COLS[c].label}</th>`;
+    });
+    slowHead.innerHTML = slowHtml;
+  }
+}
+
+function renderTableRow(t, cols) {
+  let html = '<tr>';
+  cols.forEach(c => {
+    html += `<td class="${ALL_COLS[c].cls}">${ALL_COLS[c].render(t)}</td>`;
+  });
+  // Expand detail row spans all columns
+  html += '</tr><tr class="stmt-detail-row"><td colspan="' + cols.length + '">';
+  html += '<div style="padding:8px 12px;">';
+  html += '<div style="margin-bottom:6px;color:var(--text-muted);font-size:11px;">';
+  html += `Req: ${t.totalReqMs.toFixed(2)}ms | Gap: ${t.totalGapMs.toFixed(2)}ms`;
+  if (t.signature) html += ` | Signature: <span class="pattern-sig">${formatSignature(t.signature)}</span>`;
+  if (t.stmtTimings && t.stmtTimings.length > 0) {
+    html += '</div>';
+    html += renderStmtTimings(t.stmtTimings);
+  } else {
+    html += ' <span style="color:var(--text-muted);">(per-statement timing not available)</span>';
+    html += '</div>';
+  }
+  html += '</div></td></tr>';
+  return html;
+}
+
+function renderPagination(containerId, total, page, pageSize) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (totalPages <= 1) {
+    container.innerHTML = `<span class="info">${total} rows</span>`;
+    return;
+  }
+  const start = (page - 1) * pageSize + 1;
+  const end = Math.min(page * pageSize, total);
+  let html = `<span class="info">Showing ${start}-${end} of ${total}</span>`;
+  html += `<select onchange="changePageSize('${containerId}', this.value)">`;
+  [100, 200, 500, 1000].forEach(s => {
+    html += `<option value="${s}" ${s === pageSize ? 'selected' : ''}>${s}/page</option>`;
+  });
+  html += '</select>';
+  html += `<button onclick="changePage('${containerId}', ${page - 1})" ${page <= 1 ? 'disabled' : ''}>&laquo; Prev</button>`;
+  html += `<button onclick="changePage('${containerId}', ${page + 1})" ${page >= totalPages ? 'disabled' : ''}>Next &raquo;</button>`;
+  html += `<span class="info">Page ${page}/${totalPages}</span>`;
+  container.innerHTML = html;
+}
+
+function changePage(containerId, newPage) {
+  if (containerId === 'allPagination') {
+    allPage = newPage;
+    filterAllTable();
+  } else {
+    slowPage = newPage;
+    filterSlowTable();
+  }
+}
+
+function changePageSize(containerId, size) {
+  size = parseInt(size);
+  if (containerId === 'allPagination') {
+    allPageSize = size;
+    allPage = 1;
+    filterAllTable();
+  } else {
+    slowPageSize = size;
+    slowPage = 1;
+    filterSlowTable();
+  }
 }
 
 function renderSQLTypeTable() {
@@ -479,63 +655,106 @@ function renderPatternTable(data) {
   `).join('');
 }
 
+function renderClientTable(data) {
+  const body = document.getElementById('clientBody');
+  if (!data || data.length === 0) {
+    body.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);">No client data</td></tr>';
+    return;
+  }
+  body.innerHTML = data.map(c => `
+    <tr>
+      <td class="mono">${escapeHtml(c.clientIP)}</td>
+      <td>${c.count.toLocaleString()}</td>
+      <td class="mono">${c.avgMs.toFixed(2)}ms</td>
+      <td class="mono">${c.p50Ms.toFixed(2)}ms</td>
+      <td class="mono">${c.p95Ms.toFixed(2)}ms</td>
+      <td class="mono">${c.p99Ms.toFixed(2)}ms</td>
+      <td class="mono">${c.maxMs.toFixed(2)}ms</td>
+      <td>${c.slowPct}%</td>
+      <td>${c.explicitPct}%</td>
+    </tr>
+  `).join('');
+}
+
+// Slow table: filter from allTxns by threshold + filters, with pagination
+let _slowFilteredCache = null;
+let _slowFilteredKey = '';
+
+function filterSlowTable() {
+  const threshold = getSlowThreshold();
+  const text = document.getElementById('slowFilter').value.toLowerCase();
+  const type = document.getElementById('slowTypeFilter').value;
+  const txnType = document.getElementById('slowTxnTypeFilter').value;
+  const cacheKey = `${threshold}:${text}:${type}:${txnType}`;
+
+  // Re-filter from slowTxns (which has StmtTimings preserved)
+  if (cacheKey !== _slowFilteredKey) {
+    let filtered = REPORT_DATA.slowTxns.filter(t => t.latencyMs >= threshold);
+    if (text) filtered = filtered.filter(t => t.sqlFull.toLowerCase().includes(text));
+    if (type !== 'all') filtered = filtered.filter(t => t.sqlType === type);
+    if (txnType !== 'all') filtered = filtered.filter(t => t.txnMode === txnType);
+    // Sort by latency descending
+    filtered.sort((a, b) => b.latencyMs - a.latencyMs);
+    _slowFilteredCache = filtered;
+    _slowFilteredKey = cacheKey;
+    slowPage = 1;
+  }
+
+  const total = _slowFilteredCache.length;
+  const start = (slowPage - 1) * slowPageSize;
+  const pageData = _slowFilteredCache.slice(start, start + slowPageSize);
+  renderSlowTable(pageData);
+  renderPagination('slowPagination', total, slowPage, slowPageSize);
+}
+
 function renderSlowTable(txns) {
   const body = document.getElementById('slowBody');
+  const cols = getActiveCols();
   let html = '';
-  txns.forEach(t => {
-    const fp = t.signature ? formatSignature(t.signature) : '<span class="pattern-sig" style="color:var(--text-muted);">-</span>';
-    html += `
-    <tr>
-      <td class="pattern-sig"><button class="expand-btn" onclick="toggleStmtTimings(this)">+</button>${fp}</td>
-      <td>${t.id}</td>
-      <td class="mono">${t.startTime}</td>
-      <td class="${latencyClass(t.latencyMs)} mono">${t.latencyMs.toFixed(2)}ms</td>
-      <td><span class="sql-tag ${sqlTagClass(t.sqlType)}">${t.sqlType}</span></td>
-      <td><span class="tag-${t.txnMode}">${t.txnMode === 'explicit' ? 'Explicit' : 'Autocommit'}</span></td>
-      <td>${t.stmtCount}</td>
-      <td class="mono" style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(t.sqlFull)}">${escapeHtml(t.sqlPreview)}</td>
-    </tr>
-    <tr class="stmt-detail-row">
-      <td colspan="8">
-        <div style="padding:8px 12px;">
-          <div style="margin-bottom:6px;color:var(--text-muted);font-size:11px;">
-            Req: ${t.totalReqMs.toFixed(2)}ms | Gap: ${t.totalGapMs.toFixed(2)}ms
-          </div>
-          ${renderStmtTimings(t.stmtTimings)}
-        </div>
-      </td>
-    </tr>`;
-  });
+  for (let i = 0; i < txns.length; i++) {
+    html += renderTableRow(txns[i], cols);
+  }
   body.innerHTML = html;
+}
+
+// All table: filter + paginate
+let _allFilteredCache = null;
+let _allFilteredKey = '';
+
+function filterAllTable() {
+  const text = document.getElementById('allFilter').value.toLowerCase();
+  const type = document.getElementById('allTypeFilter').value;
+  const client = document.getElementById('allClientFilter').value.toLowerCase();
+  const min = parseFloat(document.getElementById('latencyMin').value) || 0;
+  const max = parseFloat(document.getElementById('latencyMax').value) || Infinity;
+  const cacheKey = `${text}:${type}:${client}:${min}:${max}`;
+
+  if (cacheKey !== _allFilteredKey) {
+    let filtered = REPORT_DATA.allTxns;
+    if (min > 0 || max < Infinity) filtered = filtered.filter(t => t.latencyMs >= min && t.latencyMs <= max);
+    if (text) filtered = filtered.filter(t => t.sqlFull.toLowerCase().includes(text));
+    if (type !== 'all') filtered = filtered.filter(t => t.sqlType === type);
+    if (client) filtered = filtered.filter(t => t.clientIP && t.clientIP.toLowerCase().includes(client));
+    _allFilteredCache = filtered;
+    _allFilteredKey = cacheKey;
+    allPage = 1;
+  }
+
+  const total = _allFilteredCache.length;
+  const start = (allPage - 1) * allPageSize;
+  const pageData = _allFilteredCache.slice(start, start + allPageSize);
+  renderAllTable(pageData);
+  renderAllHead();
+  renderPagination('allPagination', total, allPage, allPageSize);
 }
 
 function renderAllTable(txns) {
   const body = document.getElementById('allBody');
+  const cols = getActiveCols();
   let html = '';
-  txns.forEach(t => {
-    const fp = t.signature ? formatSignature(t.signature) : '<span class="pattern-sig" style="color:var(--text-muted);">-</span>';
-    html += `
-    <tr>
-      <td class="pattern-sig"><button class="expand-btn" onclick="toggleStmtTimings(this)">+</button>${fp}</td>
-      <td>${t.id}</td>
-      <td class="mono">${t.startTime}</td>
-      <td class="${latencyClass(t.latencyMs)} mono">${t.latencyMs.toFixed(2)}ms</td>
-      <td><span class="sql-tag ${sqlTagClass(t.sqlType)}">${t.sqlType}</span></td>
-      <td><span class="tag-${t.txnMode}">${t.txnMode === 'explicit' ? 'Explicit' : 'Autocommit'}</span></td>
-      <td>${t.stmtCount}</td>
-      <td class="mono" style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(t.sqlFull)}">${escapeHtml(t.sqlPreview)}</td>
-    </tr>
-    <tr class="stmt-detail-row">
-      <td colspan="8">
-        <div style="padding:8px 12px;">
-          <div style="margin-bottom:6px;color:var(--text-muted);font-size:11px;">
-            Req: ${t.totalReqMs.toFixed(2)}ms | Gap: ${t.totalGapMs.toFixed(2)}ms
-          </div>
-          ${renderStmtTimings(t.stmtTimings)}
-        </div>
-      </td>
-    </tr>`;
-  });
+  for (let i = 0; i < txns.length; i++) {
+    html += renderTableRow(txns[i], cols);
+  }
   body.innerHTML = html;
 }
 
@@ -584,33 +803,6 @@ function escapeHtml(s) {
 // ============================================================
 // Filters
 // ============================================================
-function filterSlowTable() {
-  const text = document.getElementById('slowFilter').value.toLowerCase();
-  const type = document.getElementById('slowTypeFilter').value;
-  const txnType = document.getElementById('slowTxnTypeFilter').value;
-
-  let filtered = REPORT_DATA.slowTxns;
-  if (text) filtered = filtered.filter(t => t.sqlFull.toLowerCase().includes(text));
-  if (type !== 'all') filtered = filtered.filter(t => t.sqlType === type);
-  if (txnType !== 'all') filtered = filtered.filter(t => t.txnMode === txnType);
-
-  renderSlowTable(filtered);
-}
-
-function filterAllTable() {
-  const text = document.getElementById('allFilter').value.toLowerCase();
-  const type = document.getElementById('allTypeFilter').value;
-  const min = parseFloat(document.getElementById('latencyMin').value) || 0;
-  const max = parseFloat(document.getElementById('latencyMax').value) || Infinity;
-
-  let filtered = REPORT_DATA.allTxns;
-  if (text) filtered = filtered.filter(t => t.sqlFull.toLowerCase().includes(text));
-  if (type !== 'all') filtered = filtered.filter(t => t.sqlType === type);
-  filtered = filtered.filter(t => t.latencyMs >= min && t.latencyMs <= max);
-
-  renderAllTable(filtered);
-}
-
 function filterPatternTable() {
   const text = document.getElementById('patternFilter').value.toLowerCase();
   const op = document.getElementById('patternOpFilter').value;
@@ -618,6 +810,13 @@ function filterPatternTable() {
   if (text) filtered = filtered.filter(s => s.tables.toLowerCase().includes(text));
   if (op !== 'all') filtered = filtered.filter(s => s.signature.includes(op));
   renderPatternTable(filtered);
+}
+
+function filterClientTable() {
+  const text = document.getElementById('clientFilter').value.toLowerCase();
+  let filtered = REPORT_DATA.clientBreakdown;
+  if (text) filtered = filtered.filter(c => c.clientIP.toLowerCase().includes(text));
+  renderClientTable(filtered);
 }
 
 // ============================================================
@@ -632,7 +831,7 @@ function populate() {
   document.getElementById('captureRange').textContent = d.meta.captureStart + ' ~ ' + d.meta.captureEnd;
   document.getElementById('serverInfo').textContent = d.meta.serverAddr;
   document.getElementById('clientInfo').textContent = d.meta.clientAddr;
-  document.getElementById('slowThreshold').textContent = d.meta.slowThresholdMs;
+  document.getElementById('slowThresholdInput').value = d.meta.slowThresholdMs;
   if (d.meta.isLive) document.getElementById('liveMode').style.display = 'block';
 
   // Cards
@@ -655,11 +854,21 @@ function populate() {
   document.querySelectorAll('.pct-item .pct-value')[4].textContent = s.p99Ms.toFixed(2) + 'ms';
   document.querySelectorAll('.pct-item .pct-value')[5].textContent = s.p999Ms.toFixed(2) + 'ms';
 
+  // Column toggle listeners
+  document.querySelectorAll('#colToggle input[type="checkbox"]').forEach(cb => {
+    cb.addEventListener('change', function() {
+      renderAllHead();
+      filterAllTable();
+      filterSlowTable();
+    });
+  });
+
   // Tables
   renderSQLTypeTable();
   renderPatternTable(d.signatureBreakdown);
-  renderSlowTable(d.slowTxns);
-  renderAllTable(d.allTxns);
+  renderClientTable(d.clientBreakdown);
+  filterSlowTable();
+  filterAllTable();
 }
 
 // Init - defer chart drawing until layout is ready

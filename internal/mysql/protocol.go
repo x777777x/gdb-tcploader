@@ -1,6 +1,9 @@
 package mysql
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // MySQL protocol constants
 const (
@@ -32,6 +35,9 @@ const (
 	PKT_OK   byte = 0x00
 	PKT_EOF  byte = 0xfe
 	PKT_ERR  byte = 0xff
+
+	// Capability flags
+	CLIENT_SSL = 0x0800
 )
 
 // SQL keyword prefixes for query classification
@@ -45,7 +51,7 @@ var SQLKeywords = []string{
 
 func IsBeginQuery(sql string) bool {
 	sql = normalizeSQL(sql)
-	return sql == "begin" || sql == "start transaction"
+	return sql == "begin" || sql == "start"
 }
 
 func IsCommitQuery(sql string) bool {
@@ -81,11 +87,11 @@ func ClassifySQL(sql string) string {
 		return "SHOW"
 	case strings.HasPrefix(sql, "desc") || strings.HasPrefix(sql, "describe"):
 		return "DESCRIBE"
-	case strings.HasPrefix(sql, "begin") || strings.HasPrefix(sql, "start transaction"):
+	case strings.HasPrefix(sql, "begin") || strings.HasPrefix(sql, "start"):
 		return "BEGIN"
 	case strings.HasPrefix(sql, "commit") || strings.HasPrefix(sql, "rollback"):
 		return "COMMIT"
-	case strings.HasPrefix(sql, "set "):
+	case strings.HasPrefix(sql, "set"):
 		return "SET"
 	case strings.HasPrefix(sql, "ping"):
 		return "PING"
@@ -117,4 +123,52 @@ func normalizeSQL(sql string) string {
 		end++
 	}
 	return sql[start:end]
+}
+
+// ParseMySQLVersion parses a MySQL version string and returns major/minor.
+// "5.7.35-log" → (5, 7, true), "8.0.32" → (8, 0, true)
+func ParseMySQLVersion(version string) (major, minor int, ok bool) {
+	dot1 := strings.IndexByte(version, '.')
+	if dot1 < 0 {
+		return 0, 0, false
+	}
+	major, err := atoi(version[:dot1])
+	if err != nil {
+		return 0, 0, false
+	}
+	rest := version[dot1+1:]
+	dot2 := strings.IndexByte(rest, '.')
+	if dot2 < 0 {
+		return 0, 0, false
+	}
+	minor, err = atoi(rest[:dot2])
+	if err != nil {
+		return 0, 0, false
+	}
+	return major, minor, true
+}
+
+// IsMySQL57Plus returns true if the version is MySQL 5.7 or later.
+func IsMySQL57Plus(version string) bool {
+	major, minor, ok := ParseMySQLVersion(version)
+	if !ok {
+		return false
+	}
+	return major > 5 || (major == 5 && minor >= 7)
+}
+
+// atoi converts a decimal string to int (no overflow check needed for version numbers).
+func atoi(s string) (int, error) {
+	if len(s) == 0 {
+		return 0, fmt.Errorf("empty string")
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, fmt.Errorf("invalid digit %c", c)
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, nil
 }

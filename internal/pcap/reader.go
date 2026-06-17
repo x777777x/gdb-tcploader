@@ -7,6 +7,8 @@ import (
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcap"
+
+	"gdb-tcploader/internal/mysql"
 )
 
 // TCPPacket represents a single TCP packet extracted from pcap
@@ -95,14 +97,22 @@ func (r *Reader) ReadTCPPackets(serverPort uint16) ([]TCPPacket, error) {
 
 // TCPFlow represents a single TCP connection flow
 type TCPFlow struct {
-	ServerIP   net.IP
-	ServerPort uint16
-	ClientIP   net.IP
-	ClientPort uint16
-	Packets    []TCPPacket
+	ServerIP     net.IP
+	ServerPort   uint16
+	ClientIP     net.IP
+	ClientPort   uint16
+	ConnectionID uint32
+	Packets      []TCPPacket
+
+	// Handshake info parsed from server greeting (nil if no handshake captured)
+	HandshakeInfo *mysql.HandshakeInfo
+	// IsSSL indicates the connection negotiated TLS (data is encrypted)
+	IsSSL bool
 }
 
-// GroupByFlow groups TCP packets by connection (client <-> server)
+// GroupByFlow groups TCP packets by connection (client <-> server).
+// Also extracts MySQL handshake info (connection_id, server version, capability flags)
+// and detects SSL/TLS encrypted connections.
 func GroupByFlow(packets []TCPPacket, serverPort uint16) map[string]*TCPFlow {
 	flows := make(map[string]*TCPFlow)
 
@@ -139,6 +149,31 @@ func GroupByFlow(packets []TCPPacket, serverPort uint16) map[string]*TCPFlow {
 		}
 
 		flow.Packets = append(flow.Packets, pkt)
+
+		// Extract handshake info from the first server greeting packet
+		// Server greeting: seq_id=0 in MySQL header, protocol_version=0x0a in payload
+		if flow.HandshakeInfo == nil && uint16(pkt.SrcPort) == serverPort && len(pkt.Payload) > 4 {
+			seqID := pkt.Payload[3]
+			payload := pkt.Payload[4:]
+			if seqID == 0 && len(payload) > 1 && payload[0] == 0x0a {
+				if hi, ok := mysql.ParseHandshake(payload); ok {
+					flow.HandshakeInfo = hi
+					flow.ConnectionID = hi.ConnectionID
+				}
+			}
+		}
+
+		// Detect SSL negotiation: after server greeting, check if client sends SSL request
+		// SSL request is a MySQL packet with 32-byte payload containing CLIENT_SSL flag
+		if flow.HandshakeInfo != nil && !flow.IsSSL && uint16(pkt.DstPort) == serverPort && len(pkt.Payload) > 4 {
+			cPayload := pkt.Payload[4:]
+			if len(cPayload) == 32 && len(cPayload) >= 4 {
+				clientFlags := uint32(cPayload[0]) | uint32(cPayload[1])<<8 | uint32(cPayload[2])<<16 | uint32(cPayload[3])<<24
+				if clientFlags&mysql.CLIENT_SSL != 0 {
+					flow.IsSSL = true
+				}
+			}
+		}
 	}
 
 	return flows

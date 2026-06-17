@@ -35,15 +35,18 @@ type Statement struct {
 
 // Transaction represents a complete database transaction
 type Transaction struct {
-	ID          int
-	StartTime   time.Time
-	EndTime     time.Time
-	LatencyMs   float64
-	Mode        TxnMode
-	Statements  []Statement
-	PrimaryType string
-	StmtCount   int
-	Signature   string // composite key: "table:OP,table:OP"
+	ID           int
+	StartTime    time.Time
+	EndTime      time.Time
+	LatencyMs    float64
+	Mode         TxnMode
+	Statements   []Statement
+	PrimaryType  string
+	StmtCount    int
+	Signature    string // composite key: "table:OP,table:OP"
+	ClientIP     string // source client IP address
+	ConnectionID uint32 // MySQL connection_id from handshake
+	FlowOrder    int    // order of this txn within its flow
 }
 
 // TaggedPacket is a data chunk with direction and timestamp
@@ -63,11 +66,15 @@ type Tracker struct {
 	nextStmtIdx          int  // next Statement index awaiting server response
 	awaitingCommitResp   bool // COMMIT sent, awaiting server OK to close txn
 	awaitingNonStmtResp  bool // non-statement command (SET/PING) sent, awaiting response
+	ClientIP             string
+	ConnectionID         uint32
 }
 
-func NewTracker() *Tracker {
+func NewTracker(clientIP string, connectionID uint32) *Tracker {
 	return &Tracker{
-		stmtIDMap: make(map[uint32]string),
+		stmtIDMap:    make(map[uint32]string),
+		ClientIP:     clientIP,
+		ConnectionID: connectionID,
 	}
 }
 
@@ -268,6 +275,9 @@ func (t *Tracker) handleServerPacket(pkt *mysql.MySQLPacket) {
 			t.currentTxn.PrimaryType = t.determinePrimaryType()
 			t.currentTxn.Signature = computeSignature(t.currentTxn.Statements)
 			t.currentTxn.StmtCount = len(t.currentTxn.Statements)
+			t.currentTxn.ClientIP = t.ClientIP
+			t.currentTxn.ConnectionID = t.ConnectionID
+			t.currentTxn.FlowOrder = t.txnCounter
 			t.transactions = append(t.transactions, t.currentTxn)
 			t.currentTxn = nil
 			t.inExplicitTxn = false
@@ -289,6 +299,9 @@ func (t *Tracker) handleServerPacket(pkt *mysql.MySQLPacket) {
 		t.currentTxn.PrimaryType = t.determinePrimaryType()
 		t.currentTxn.Signature = computeSignature(t.currentTxn.Statements)
 		t.currentTxn.StmtCount = len(t.currentTxn.Statements)
+		t.currentTxn.ClientIP = t.ClientIP
+		t.currentTxn.ConnectionID = t.ConnectionID
+		t.currentTxn.FlowOrder = t.txnCounter
 		t.transactions = append(t.transactions, t.currentTxn)
 		t.currentTxn = nil
 	}
@@ -321,10 +334,14 @@ func (t *Tracker) closeCurrentTxn(ts time.Time) {
 	t.currentTxn.PrimaryType = t.determinePrimaryType()
 	t.currentTxn.StmtCount = len(t.currentTxn.Statements)
 	t.currentTxn.Signature = computeSignature(t.currentTxn.Statements)
+	t.currentTxn.ClientIP = t.ClientIP
+	t.currentTxn.ConnectionID = t.ConnectionID
+	t.currentTxn.FlowOrder = t.txnCounter
 	t.transactions = append(t.transactions, t.currentTxn)
 	t.currentTxn = nil
 	t.inExplicitTxn = false
 	t.awaitingCommitResp = false
+	t.awaitingNonStmtResp = false
 	t.nextStmtIdx = 0
 }
 

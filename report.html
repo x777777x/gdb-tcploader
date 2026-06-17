@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MySQL Transaction Analysis Report</title>
+<style>
+:root {
+  --bg: #0f1117; --card: #1a1d26; --border: #2a2d3a;
+  --text: #e1e4e8; --text-muted: #8b949e;
+  --accent: #58a6ff; --green: #3fb950; --yellow: #d29922;
+  --red: #f85149; --orange: #db6d28; --purple: #bc8cff;
+  --cyan: #39d2c0;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+.container { max-width: 1400px; margin: 0 auto; padding: 24px; }
+
+/* Header */
+.header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 32px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }
+.header h1 { font-size: 24px; font-weight: 600; }
+.header h1 span { color: var(--accent); }
+.header-meta { text-align: right; font-size: 13px; color: var(--text-muted); }
+.header-meta .tag { display: inline-block; background: var(--card); border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; margin-left: 6px; font-size: 11px; }
+
+/* Summary Cards */
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 32px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+.card .label { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; }
+.card .value { font-size: 28px; font-weight: 700; }
+.card .value .unit { font-size: 14px; font-weight: 400; color: var(--text-muted); margin-left: 4px; }
+.card.highlight { border-color: var(--accent); }
+.card.danger .value { color: var(--red); }
+
+/* Section */
+.section { margin-bottom: 32px; }
+.section h2 { font-size: 16px; font-weight: 600; margin-bottom: 16px; padding-left: 12px; border-left: 3px solid var(--accent); }
+
+/* Chart Area */
+.chart-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin-bottom: 32px; }
+.chart-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+.chart-card h3 { font-size: 14px; margin-bottom: 12px; color: var(--text-muted); }
+canvas { width: 100% !important; height: 250px !important; }
+
+/* Tables */
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+th { color: var(--text-muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; cursor: pointer; user-select: none; position: sticky; top: 0; background: var(--card); }
+th:hover { color: var(--accent); }
+td.mono { font-family: 'SF Mono', Monaco, Consolas, monospace; font-size: 12px; }
+td.slow { color: var(--yellow); }
+td.critical { color: var(--red); font-weight: 600; }
+tr:hover td { background: rgba(88, 166, 255, 0.05); }
+.table-wrap { background: var(--card); border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: 500px; }
+
+/* Percentile Bar */
+.pct-bar { display: flex; gap: 4px; margin-bottom: 16px; }
+.pct-item { flex: 1; background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; text-align: center; }
+.pct-item .pct-label { font-size: 11px; color: var(--text-muted); }
+.pct-item .pct-value { font-size: 18px; font-weight: 700; margin-top: 2px; }
+
+/* Transaction Type Tags */
+.tag-explicit { background: rgba(188, 140, 255, 0.15); color: var(--purple); border: 1px solid rgba(188, 140, 255, 0.3); }
+.tag-autocommit { background: rgba(57, 210, 192, 0.15); color: var(--cyan); border: 1px solid rgba(57, 210, 192, 0.3); }
+.tag-slow { background: rgba(210, 153, 34, 0.15); color: var(--yellow); }
+.tag-critical { background: rgba(248, 81, 73, 0.15); color: var(--red); }
+.sql-tag { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 11px; font-weight: 600; }
+.sql-select { background: rgba(88, 166, 255, 0.15); color: var(--accent); }
+.sql-insert { background: rgba(63, 185, 80, 0.15); color: var(--green); }
+.sql-update { background: rgba(210, 153, 34, 0.15); color: var(--yellow); }
+.sql-delete { background: rgba(248, 81, 73, 0.15); color: var(--red); }
+.sql-other { background: rgba(139, 148, 158, 0.15); color: var(--text-muted); }
+
+/* Filter Bar */
+.filter-bar { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+.filter-bar input, .filter-bar select { background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px 12px; font-size: 13px; }
+.filter-bar input { width: 200px; }
+.filter-bar button { background: var(--accent); color: #000; border: none; border-radius: 6px; padding: 6px 16px; font-size: 13px; cursor: pointer; font-weight: 500; }
+.filter-bar button:hover { opacity: 0.9; }
+
+/* Column Toggle */
+.col-toggle { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.col-toggle label { display: flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; user-select: none; }
+.col-toggle input[type="checkbox"] { accent-color: var(--accent); }
+
+/* Pagination */
+.pagination { display: flex; gap: 8px; align-items: center; margin-top: 12px; font-size: 13px; }
+.pagination button { background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 4px; padding: 4px 12px; cursor: pointer; }
+.pagination button:hover:not(:disabled) { background: var(--accent); color: #000; }
+.pagination button:disabled { opacity: 0.3; cursor: default; }
+.pagination .info { color: var(--text-muted); }
+.pagination select { background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 4px; padding: 4px 8px; }
+
+/* Expand/collapse for statement timings */
+.expand-btn {
+  background: none; border: none; color: var(--accent);
+  cursor: pointer; font-size: 16px; padding: 0 6px;
+}
+.expand-btn:hover { opacity: 0.7; }
+.stmt-detail-row { display: none; }
+.stmt-detail-row.visible { display: table-row; }
+.sub-table {
+  width: 100%; margin: 8px 0; font-size: 12px;
+  border-collapse: collapse;
+}
+.sub-table th, .sub-table td {
+  padding: 6px 8px; border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+.sub-table th { font-size: 10px; }
+
+/* Transaction Patterns section */
+.pattern-sig { font-family: 'SF Mono', Monaco, Consolas, monospace; font-size: 12px; }
+.sig-arrow { color: var(--text-muted); margin: 0 4px; }
+
+/* Live Indicator */
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; animation: pulse 1.5s infinite; margin-right: 6px; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+.live-badge { display: inline-flex; align-items: center; font-size: 12px; color: var(--green); }
+
+/* Responsive */
+@media (max-width: 768px) {
+  .chart-grid { grid-template-columns: 1fr; }
+  .summary-grid { grid-template-columns: repeat(2, 1fr); }
+}
+</style>
+</head>
+<body>
+<div class="container">
+
+<!-- Header -->
+<div class="header">
+  <div>
+    <h1><span>MySQL</span> Transaction Analysis</h1>
+    <div style="font-size:13px;color:var(--text-muted);margin-top:4px;" id="reportTime">Generated: 2026-05-28 10:00:00</div>
+  </div>
+  <div class="header-meta">
+    <div id="captureRange">2026-05-28 09:00:00 ~ 10:00:00</div>
+    <div>Server: <span class="tag" id="serverInfo">10.0.1.50:3306</span></div>
+    <div>Client: <span class="tag" id="clientInfo">10.0.1.100:45678</span></div>
+    <div id="liveMode" style="display:none;"><span class="live-dot"></span> Live</div>
+  </div>
+</div>
+
+<!-- Summary Cards -->
+<div class="summary-grid">
+  <div class="card highlight">
+    <div class="label">Total Transactions</div>
+    <div class="value" id="totalTx">0</div>
+  </div>
+  <div class="card">
+    <div class="label">Avg Latency</div>
+    <div class="value" id="avgLatency">0<span class="unit">ms</span></div>
+  </div>
+  <div class="card">
+    <div class="label">Median (P50)</div>
+    <div class="value" id="p50">0<span class="unit">ms</span></div>
+  </div>
+  <div class="card">
+    <div class="label">P95</div>
+    <div class="value" id="p95">0<span class="unit">ms</span></div>
+  </div>
+  <div class="card">
+    <div class="label">P99</div>
+    <div class="value" id="p99">0<span class="unit">ms</span></div>
+  </div>
+  <div class="card">
+    <div class="label">Max</div>
+    <div class="value" id="maxLatency">0<span class="unit">ms</span></div>
+  </div>
+  <div class="card danger">
+    <div class="label">Slow Txns (&gt;10ms)</div>
+    <div class="value" id="slowCount">0</div>
+  </div>
+  <div class="card">
+    <div class="label">QPS</div>
+    <div class="value" id="qps">0<span class="unit">/s</span></div>
+  </div>
+  <div class="card">
+    <div class="label">Avg Req Latency</div>
+    <div class="value" id="avgReqLatency">0<span class="unit">ms</span></div>
+  </div>
+  <div class="card">
+    <div class="label">Avg Idle Gap</div>
+    <div class="value" id="avgIdleGap">0<span class="unit">ms</span></div>
+  </div>
+</div>
+
+<!-- Percentile Overview -->
+<div class="section">
+  <h2>Latency Percentiles</h2>
+  <div class="pct-bar">
+    <div class="pct-item"><div class="pct-label">P50</div><div class="pct-value">0ms</div></div>
+    <div class="pct-item"><div class="pct-label">P75</div><div class="pct-value">0ms</div></div>
+    <div class="pct-item"><div class="pct-label">P90</div><div class="pct-value">0ms</div></div>
+    <div class="pct-item"><div class="pct-label">P95</div><div class="pct-value">0ms</div></div>
+    <div class="pct-item"><div class="pct-label">P99</div><div class="pct-value">0ms</div></div>
+    <div class="pct-item"><div class="pct-label">P99.9</div><div class="pct-value">0ms</div></div>
+  </div>
+</div>
+
+<!-- Charts Row -->
+<div class="chart-grid">
+  <div class="chart-card">
+    <h3>Latency Distribution</h3>
+    <canvas id="histogram" width="800" height="250"></canvas>
+  </div>
+  <div class="chart-card">
+    <h3>Transaction Type</h3>
+    <canvas id="pieChart" width="400" height="250"></canvas>
+  </div>
+</div>
+
+<!-- SQL Type Breakdown -->
+<div class="section">
+  <h2>Breakdown by SQL Type</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th>SQL Type</th>
+        <th>Count</th>
+        <th>Avg Latency</th>
+        <th>P50</th>
+        <th>P95</th>
+        <th>P99</th>
+        <th>Max</th>
+        <th>Slow %</th>
+        <th>Explicit %</th>
+        <th>Autocommit %</th>
+      </tr></thead>
+      <tbody id="sqlTypeBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Transaction Patterns -->
+<div class="section">
+  <h2>Transaction Patterns</h2>
+  <div class="filter-bar">
+    <input type="text" id="patternFilter" placeholder="Filter by table name...">
+    <select id="patternOpFilter">
+      <option value="all">All Operations</option>
+      <option value="SELECT">SELECT</option>
+      <option value="INSERT">INSERT</option>
+      <option value="UPDATE">UPDATE</option>
+      <option value="DELETE">DELETE</option>
+    </select>
+    <button onclick="filterPatternTable()">Filter</button>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th>Signature</th>
+        <th>Tables</th>
+        <th>Count</th>
+        <th>Avg Latency</th>
+        <th>P50</th>
+        <th>P95</th>
+        <th>P99</th>
+        <th>Max</th>
+        <th>Slow %</th>
+      </tr></thead>
+      <tbody id="patternBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Client Breakdown -->
+<div class="section">
+  <h2>By Client IP</h2>
+  <div class="filter-bar">
+    <input type="text" id="clientFilter" placeholder="Filter by IP...">
+    <button onclick="filterClientTable()">Filter</button>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th>Client IP</th>
+        <th>Count</th>
+        <th>Avg Latency</th>
+        <th>P50</th>
+        <th>P95</th>
+        <th>P99</th>
+        <th>Max</th>
+        <th>Slow %</th>
+        <th>Explicit %</th>
+      </tr></thead>
+      <tbody id="clientBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Slow Transactions -->
+<div class="section">
+  <h2>Slow Transactions</h2>
+  <div class="filter-bar">
+    <input type="number" id="slowThresholdInput" placeholder="Min latency (ms)" style="width:120px;" value="10" min="0" step="0.5">
+    <input type="text" id="slowFilter" placeholder="Filter SQL text...">
+    <select id="slowTypeFilter">
+      <option value="all">All Types</option>
+      <option value="SELECT">SELECT</option>
+      <option value="INSERT">INSERT</option>
+      <option value="UPDATE">UPDATE</option>
+      <option value="DELETE">DELETE</option>
+    </select>
+    <select id="slowTxnTypeFilter">
+      <option value="all">All Txn Types</option>
+      <option value="explicit">Explicit</option>
+      <option value="autocommit">Autocommit</option>
+    </select>
+    <button onclick="filterSlowTable()">Filter</button>
+  </div>
+  <div class="table-wrap">
+    <table id="slowTable">
+      <thead><tr>
+        <th>Fingerprint</th>
+        <th>Client</th>
+        <th>#</th>
+        <th>Start Time</th>
+        <th>Latency</th>
+        <th>Type</th>
+        <th>Txn Mode</th>
+        <th>Stmt Count</th>
+        <th>SQL Preview</th>
+      </tr></thead>
+      <tbody id="slowBody"></tbody>
+    </table>
+  </div>
+  <div class="pagination" id="slowPagination"></div>
+</div>
+
+<!-- All Transactions -->
+<div class="section">
+  <h2>All Transactions</h2>
+  <div class="filter-bar">
+    <input type="text" id="allFilter" placeholder="Filter SQL text...">
+    <input type="number" id="latencyMin" placeholder="Min latency (ms)" style="width:120px;">
+    <input type="number" id="latencyMax" placeholder="Max latency (ms)" style="width:120px;">
+    <select id="allTypeFilter">
+      <option value="all">All Types</option>
+      <option value="SELECT">SELECT</option>
+      <option value="INSERT">INSERT</option>
+      <option value="UPDATE">UPDATE</option>
+      <option value="DELETE">DELETE</option>
+    </select>
+    <input type="text" id="allClientFilter" placeholder="Filter by IP..." style="width:150px;">
+    <button onclick="filterAllTable()">Filter</button>
+  </div>
+  <div class="filter-bar">
+    <span style="color:var(--text-muted);font-size:12px;">Columns:</span>
+    <div class="col-toggle" id="colToggle">
+      <label><input type="checkbox" data-col="fingerprint" checked> Fingerprint</label>
+      <label><input type="checkbox" data-col="client"> Client</label>
+      <label><input type="checkbox" data-col="startTime"> Start Time</label>
+      <label><input type="checkbox" data-col="latencyMs" checked> Latency</label>
+      <label><input type="checkbox" data-col="sqlType" checked> Type</label>
+      <label><input type="checkbox" data-col="txnMode"> Txn Mode</label>
+      <label><input type="checkbox" data-col="stmtCount" checked> Stmt Count</label>
+      <label><input type="checkbox" data-col="sqlPreview" checked> SQL Preview</label>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table id="allTable">
+      <thead id="allHead"></thead>
+      <tbody id="allBody"></tbody>
+    </table>
+  </div>
+  <div class="pagination" id="allPagination"></div>
+</div>
+
+</div>
+
+<script>
+// ============================================================
+// Template Data Interface
+// All data from Go backend is injected here as a JSON object
+// ============================================================
+const REPORT_DATA = /*__REPORT_DATA__*/ {"meta":{"reportTime":"2026-05-29 11:58:05","captureStart":"0001-01-01 00:00:00","captureEnd":"0001-01-01 00:00:00","serverAddr":":3306","clientAddr":"127.0.0.1:63260","slowThresholdMs":10,"isLive":false},"summary":{"totalTx":0,"avgLatencyMs":0,"p50Ms":0,"p75Ms":0,"p90Ms":0,"p95Ms":0,"p99Ms":0,"p999Ms":0,"maxLatencyMs":0,"slowCount":0,"qps":0,"explicitCount":0,"autocommitCount":0,"avgReqLatencyMs":0,"avgIdleGapMs":0},"histogram":null,"sqlTypes":null,"signatureBreakdown":null,"clientBreakdown":null,"slowTxns":null,"allTxns":null}; /*__REPORT_DATA__*/
+
+// Column definitions for All Transactions table
+const ALL_COLS = {
+  fingerprint: { label: 'Fingerprint', cls: 'pattern-sig', render: t => {
+    const fp = t.signature ? formatSignature(t.signature) : '<span class="pattern-sig" style="color:var(--text-muted);">-</span>';
+    return `<button class="expand-btn" onclick="toggleStmtTimings(this)">+</button>${fp}`;
+  }},
+  client: { label: 'Client', cls: '', render: t => t.clientIP ? `<span class="mono">${escapeHtml(t.clientIP)}</span>` : '-' },
+  startTime: { label: 'Start Time', cls: 'mono', render: t => t.startTime },
+  latencyMs: { label: 'Latency', cls: '', render: t => {
+    const cls = latencyClass(t.latencyMs);
+    return cls ? `<span class="${cls} mono">${t.latencyMs.toFixed(2)}ms</span>` : `<span class="mono">${t.latencyMs.toFixed(2)}ms</span>`;
+  }},
+  sqlType: { label: 'Type', cls: '', render: t => `<span class="sql-tag ${sqlTagClass(t.sqlType)}">${t.sqlType}</span>` },
+  txnMode: { label: 'Txn Mode', cls: '', render: t => `<span class="tag-${t.txnMode}">${t.txnMode === 'explicit' ? 'Explicit' : 'Autocommit'}</span>` },
+  stmtCount: { label: 'Stmt Count', cls: '', render: t => `${t.stmtCount}` },
+  sqlPreview: { label: 'SQL Preview', cls: 'mono', render: t => {
+    const safe = escapeHtml(t.sqlFull);
+    return `<span style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${safe}">${escapeHtml(t.sqlPreview)}</span>`;
+  }}
+};
+
+const DEFAULT_COLS = ['fingerprint', 'latencyMs', 'sqlType', 'stmtCount', 'sqlPreview'];
+const PAGE_SIZE_DEFAULT = 200;
+let allPage = 1;
+let allPageSize = PAGE_SIZE_DEFAULT;
+let slowPage = 1;
+let slowPageSize = PAGE_SIZE_DEFAULT;
+
+// ============================================================
+// Chart Drawing (no external dependencies)
+// ============================================================
+function drawHistogram(canvas, data) {
+  if (!data || data.length === 0) return;
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = rect.width * dpr;
+  canvas.height = rect.height * dpr;
+  ctx.scale(dpr, dpr);
+
+  const w = rect.width, h = rect.height;
+  const pad = {top: 20, right: 20, bottom: 40, left: 50};
+  const chartW = w - pad.left - pad.right;
+  const chartH = h - pad.top - pad.bottom;
+
+  const maxCount = Math.max(...data.map(d => d.count));
+  if (maxCount === 0) return;
+  const barW = chartW / data.length;
+  const colors = ['#58a6ff', '#3fb950', '#d29922', '#f85149', '#db6d28', '#bc8cff', '#39d2c0', '#f778ba'];
+
+  data.forEach((d, i) => {
+    const barH = (d.count / maxCount) * chartH;
+    const x = pad.left + i * barW + barW * 0.1;
+    const y = pad.top + chartH - barH;
+    const bw = barW * 0.8;
+
+    ctx.fillStyle = colors[i % colors.length];
+    ctx.fillRect(x, y, bw, barH);
+
+    ctx.fillStyle = '#8b949e';
+    ctx.font = '10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(d.range, x + bw / 2, h - pad.bottom + 15);
+
+    ctx.fillStyle = '#e1e4e8';
+    ctx.fillText(d.count.toLocaleString(), x + bw / 2, y - 5);
+  });
+}
+
+function drawPieChart(canvas, explicitCount, autocommitCount) {
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = rect.width * dpr;
+  canvas.height = rect.height * dpr;
+  ctx.scale(dpr, dpr);
+
+  const w = rect.width, h = rect.height;
+  const cx = w / 2, cy = h / 2 - 10;
+  const r = Math.min(cx, cy) - 30;
+  const total = explicitCount + autocommitCount;
+  if (total === 0) return;
+
+  const slices = [
+    {label: 'Explicit', value: explicitCount, color: '#bc8cff'},
+    {label: 'Autocommit', value: autocommitCount, color: '#39d2c0'}
+  ];
+
+  let startAngle = -Math.PI / 2;
+  slices.forEach(s => {
+    const angle = (s.value / total) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, r, startAngle, startAngle + angle);
+    ctx.fillStyle = s.color;
+    ctx.fill();
+    startAngle += angle;
+  });
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.6, 0, Math.PI * 2);
+  ctx.fillStyle = '#1a1d26';
+  ctx.fill();
+
+  ctx.fillStyle = '#e1e4e8';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(total.toLocaleString(), cx, cy + 6);
+  ctx.fillStyle = '#8b949e';
+  ctx.font = '11px sans-serif';
+  ctx.fillText('Total', cx, cy - 10);
+
+  let ly = h - 20;
+  slices.forEach(s => {
+    ctx.fillStyle = s.color;
+    ctx.fillRect(w / 2 - 80, ly, 10, 10);
+    ctx.fillStyle = '#e1e4e8';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${s.label} ${s.value.toLocaleString()}`, w / 2 - 65, ly + 9);
+    ly -= 16;
+  });
+}
+
+// ============================================================
+// Table Rendering
+// ============================================================
+function sqlTagClass(type) {
+  const map = {SELECT: 'sql-select', INSERT: 'sql-insert', UPDATE: 'sql-update', DELETE: 'sql-delete'};
+  return map[type] || 'sql-other';
+}
+
+function latencyClass(ms) {
+  if (ms > 100) return 'critical';
+  if (ms > getSlowThreshold()) return 'slow';
+  return '';
+}
+
+function getSlowThreshold() {
+  const v = parseFloat(document.getElementById('slowThresholdInput').value);
+  return isNaN(v) ? REPORT_DATA.meta.slowThresholdMs : v;
+}
+
+function getActiveCols() {
+  const cols = [];
+  document.querySelectorAll('#colToggle input[type="checkbox"]').forEach(cb => {
+    if (cb.checked) cols.push(cb.dataset.col);
+  });
+  return cols.length > 0 ? cols : DEFAULT_COLS;
+}
+
+function renderAllHead() {
+  const cols = getActiveCols();
+  const head = document.getElementById('allHead');
+  let html = '<tr>';
+  cols.forEach(c => {
+    html += `<th>${ALL_COLS[c].label}</th>`;
+  });
+  html += '</tr>';
+  head.innerHTML = html;
+
+  // Also sync slow table columns
+  const slowHead = document.querySelector('#slowTable thead tr');
+  if (slowHead) {
+    let slowHtml = '';
+    cols.forEach(c => {
+      slowHtml += `<th>${ALL_COLS[c].label}</th>`;
+    });
+    slowHead.innerHTML = slowHtml;
+  }
+}
+
+function renderTableRow(t, cols) {
+  let html = '<tr>';
+  cols.forEach(c => {
+    html += `<td class="${ALL_COLS[c].cls}">${ALL_COLS[c].render(t)}</td>`;
+  });
+  // Expand detail row spans all columns
+  html += '</tr><tr class="stmt-detail-row"><td colspan="' + cols.length + '">';
+  html += '<div style="padding:8px 12px;">';
+  html += '<div style="margin-bottom:6px;color:var(--text-muted);font-size:11px;">';
+  html += `Req: ${t.totalReqMs.toFixed(2)}ms | Gap: ${t.totalGapMs.toFixed(2)}ms`;
+  if (t.signature) html += ` | Signature: <span class="pattern-sig">${formatSignature(t.signature)}</span>`;
+  if (t.stmtTimings && t.stmtTimings.length > 0) {
+    html += '</div>';
+    html += renderStmtTimings(t.stmtTimings);
+  } else {
+    html += ' <span style="color:var(--text-muted);">(per-statement timing not available)</span>';
+    html += '</div>';
+  }
+  html += '</div></td></tr>';
+  return html;
+}
+
+function renderPagination(containerId, total, page, pageSize) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (totalPages <= 1) {
+    container.innerHTML = `<span class="info">${total} rows</span>`;
+    return;
+  }
+  const start = (page - 1) * pageSize + 1;
+  const end = Math.min(page * pageSize, total);
+  let html = `<span class="info">Showing ${start}-${end} of ${total}</span>`;
+  html += `<select onchange="changePageSize('${containerId}', this.value)">`;
+  [100, 200, 500, 1000].forEach(s => {
+    html += `<option value="${s}" ${s === pageSize ? 'selected' : ''}>${s}/page</option>`;
+  });
+  html += '</select>';
+  html += `<button onclick="changePage('${containerId}', ${page - 1})" ${page <= 1 ? 'disabled' : ''}>&laquo; Prev</button>`;
+  html += `<button onclick="changePage('${containerId}', ${page + 1})" ${page >= totalPages ? 'disabled' : ''}>Next &raquo;</button>`;
+  html += `<span class="info">Page ${page}/${totalPages}</span>`;
+  container.innerHTML = html;
+}
+
+function changePage(containerId, newPage) {
+  if (containerId === 'allPagination') {
+    allPage = newPage;
+    filterAllTable();
+  } else {
+    slowPage = newPage;
+    filterSlowTable();
+  }
+}
+
+function changePageSize(containerId, size) {
+  size = parseInt(size);
+  if (containerId === 'allPagination') {
+    allPageSize = size;
+    allPage = 1;
+    filterAllTable();
+  } else {
+    slowPageSize = size;
+    slowPage = 1;
+    filterSlowTable();
+  }
+}
+
+function renderSQLTypeTable() {
+  const body = document.getElementById('sqlTypeBody');
+  body.innerHTML = REPORT_DATA.sqlTypes.map(s => `
+    <tr>
+      <td><span class="sql-tag ${sqlTagClass(s.type)}">${s.type}</span></td>
+      <td>${s.count.toLocaleString()}</td>
+      <td class="mono">${s.avgMs.toFixed(2)}ms</td>
+      <td class="mono">${s.p50Ms.toFixed(2)}ms</td>
+      <td class="mono">${s.p95Ms.toFixed(2)}ms</td>
+      <td class="mono">${s.p99Ms.toFixed(2)}ms</td>
+      <td class="mono">${s.maxMs.toFixed(2)}ms</td>
+      <td>${s.slowPct}%</td>
+      <td>${s.explicitPct}%</td>
+      <td>${s.autocommitPct}%</td>
+    </tr>
+  `).join('');
+}
+
+function renderPatternTable(data) {
+  const body = document.getElementById('patternBody');
+  if (!data || data.length === 0) {
+    body.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);">No patterns found</td></tr>';
+    return;
+  }
+  body.innerHTML = data.map(s => `
+    <tr>
+      <td class="pattern-sig">${formatSignature(s.signature)}</td>
+      <td class="mono" style="font-size:11px;">${s.tables}</td>
+      <td>${s.count.toLocaleString()}</td>
+      <td class="mono">${s.avgMs.toFixed(2)}ms</td>
+      <td class="mono">${s.p50Ms.toFixed(2)}ms</td>
+      <td class="mono">${s.p95Ms.toFixed(2)}ms</td>
+      <td class="mono">${s.p99Ms.toFixed(2)}ms</td>
+      <td class="mono">${s.maxMs.toFixed(2)}ms</td>
+      <td>${s.slowPct}%</td>
+    </tr>
+  `).join('');
+}
+
+function renderClientTable(data) {
+  const body = document.getElementById('clientBody');
+  if (!data || data.length === 0) {
+    body.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);">No client data</td></tr>';
+    return;
+  }
+  body.innerHTML = data.map(c => `
+    <tr>
+      <td class="mono">${escapeHtml(c.clientIP)}</td>
+      <td>${c.count.toLocaleString()}</td>
+      <td class="mono">${c.avgMs.toFixed(2)}ms</td>
+      <td class="mono">${c.p50Ms.toFixed(2)}ms</td>
+      <td class="mono">${c.p95Ms.toFixed(2)}ms</td>
+      <td class="mono">${c.p99Ms.toFixed(2)}ms</td>
+      <td class="mono">${c.maxMs.toFixed(2)}ms</td>
+      <td>${c.slowPct}%</td>
+      <td>${c.explicitPct}%</td>
+    </tr>
+  `).join('');
+}
+
+// Slow table: filter from allTxns by threshold + filters, with pagination
+let _slowFilteredCache = null;
+let _slowFilteredKey = '';
+
+function filterSlowTable() {
+  const threshold = getSlowThreshold();
+  const text = document.getElementById('slowFilter').value.toLowerCase();
+  const type = document.getElementById('slowTypeFilter').value;
+  const txnType = document.getElementById('slowTxnTypeFilter').value;
+  const cacheKey = `${threshold}:${text}:${type}:${txnType}`;
+
+  // Re-filter from allTxns if threshold changed
+  if (cacheKey !== _slowFilteredKey) {
+    let filtered = REPORT_DATA.allTxns.filter(t => t.latencyMs >= threshold);
+    if (text) filtered = filtered.filter(t => t.sqlFull.toLowerCase().includes(text));
+    if (type !== 'all') filtered = filtered.filter(t => t.sqlType === type);
+    if (txnType !== 'all') filtered = filtered.filter(t => t.txnMode === txnType);
+    // Sort by latency descending
+    filtered.sort((a, b) => b.latencyMs - a.latencyMs);
+    _slowFilteredCache = filtered;
+    _slowFilteredKey = cacheKey;
+    slowPage = 1;
+  }
+
+  const total = _slowFilteredCache.length;
+  const start = (slowPage - 1) * slowPageSize;
+  const pageData = _slowFilteredCache.slice(start, start + slowPageSize);
+  renderSlowTable(pageData);
+  renderPagination('slowPagination', total, slowPage, slowPageSize);
+}
+
+function renderSlowTable(txns) {
+  const body = document.getElementById('slowBody');
+  const cols = getActiveCols();
+  let html = '';
+  for (let i = 0; i < txns.length; i++) {
+    html += renderTableRow(txns[i], cols);
+  }
+  body.innerHTML = html;
+}
+
+// All table: filter + paginate
+let _allFilteredCache = null;
+let _allFilteredKey = '';
+
+function filterAllTable() {
+  const text = document.getElementById('allFilter').value.toLowerCase();
+  const type = document.getElementById('allTypeFilter').value;
+  const client = document.getElementById('allClientFilter').value.toLowerCase();
+  const min = parseFloat(document.getElementById('latencyMin').value) || 0;
+  const max = parseFloat(document.getElementById('latencyMax').value) || Infinity;
+  const cacheKey = `${text}:${type}:${client}:${min}:${max}`;
+
+  if (cacheKey !== _allFilteredKey) {
+    let filtered = REPORT_DATA.allTxns;
+    if (min > 0 || max < Infinity) filtered = filtered.filter(t => t.latencyMs >= min && t.latencyMs <= max);
+    if (text) filtered = filtered.filter(t => t.sqlFull.toLowerCase().includes(text));
+    if (type !== 'all') filtered = filtered.filter(t => t.sqlType === type);
+    if (client) filtered = filtered.filter(t => t.clientIP && t.clientIP.toLowerCase().includes(client));
+    _allFilteredCache = filtered;
+    _allFilteredKey = cacheKey;
+    allPage = 1;
+  }
+
+  const total = _allFilteredCache.length;
+  const start = (allPage - 1) * allPageSize;
+  const pageData = _allFilteredCache.slice(start, start + allPageSize);
+  renderAllTable(pageData);
+  renderAllHead();
+  renderPagination('allPagination', total, allPage, allPageSize);
+}
+
+function renderAllTable(txns) {
+  const body = document.getElementById('allBody');
+  const cols = getActiveCols();
+  let html = '';
+  for (let i = 0; i < txns.length; i++) {
+    html += renderTableRow(txns[i], cols);
+  }
+  body.innerHTML = html;
+}
+
+function toggleStmtTimings(btn) {
+  const row = btn.closest('tr').nextElementSibling;
+  if (row && row.classList.contains('stmt-detail-row')) {
+    row.classList.toggle('visible');
+    btn.textContent = row.classList.contains('visible') ? '-' : '+';
+  }
+}
+
+function renderStmtTimings(timings) {
+  if (!timings || timings.length === 0) return '';
+  let html = '<table class="sub-table"><thead><tr>';
+  html += '<th>#</th><th>SQL</th><th>Type</th><th>Sent</th><th>Responded</th><th>Req Latency</th><th>Idle Gap</th>';
+  html += '</tr></thead><tbody>';
+  timings.forEach((st, i) => {
+    html += `<tr>
+      <td>${i+1}</td>
+      <td class="mono" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(st.sql)}">${escapeHtml(st.sql)}</td>
+      <td><span class="sql-tag ${sqlTagClass(st.sqlType)}">${st.sqlType}</span></td>
+      <td class="mono">${st.sendTime}</td>
+      <td class="mono">${st.responseTime || '-'}</td>
+      <td class="mono">${st.requestLatencyMs.toFixed(2)}ms</td>
+      <td class="mono">${st.idleGapMs > 0 ? st.idleGapMs.toFixed(2) + 'ms' : '-'}</td>
+    </tr>`;
+  });
+  html += '</tbody></table>';
+  return html;
+}
+
+function formatSignature(sig) {
+  return sig.split(',').map(p => {
+    const colonIdx = p.lastIndexOf(':');
+    if (colonIdx < 0) return `<span class="sql-tag sql-other">${escapeHtml(p)}</span>`;
+    const table = p.substring(0, colonIdx);
+    const op = p.substring(colonIdx + 1);
+    return `<span class="sql-tag ${sqlTagClass(op)}">${escapeHtml(table)}:${escapeHtml(op)}</span>`;
+  }).join('<span class="sig-arrow"> &rarr; </span>');
+}
+
+function escapeHtml(s) {
+  return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// ============================================================
+// Filters
+// ============================================================
+function filterPatternTable() {
+  const text = document.getElementById('patternFilter').value.toLowerCase();
+  const op = document.getElementById('patternOpFilter').value;
+  let filtered = REPORT_DATA.signatureBreakdown;
+  if (text) filtered = filtered.filter(s => s.tables.toLowerCase().includes(text));
+  if (op !== 'all') filtered = filtered.filter(s => s.signature.includes(op));
+  renderPatternTable(filtered);
+}
+
+function filterClientTable() {
+  const text = document.getElementById('clientFilter').value.toLowerCase();
+  let filtered = REPORT_DATA.clientBreakdown;
+  if (text) filtered = filtered.filter(c => c.clientIP.toLowerCase().includes(text));
+  renderClientTable(filtered);
+}
+
+// ============================================================
+// Populate Data
+// ============================================================
+function populate() {
+  const d = REPORT_DATA;
+  const s = d.summary;
+
+  // Header
+  document.getElementById('reportTime').textContent = 'Generated: ' + d.meta.reportTime;
+  document.getElementById('captureRange').textContent = d.meta.captureStart + ' ~ ' + d.meta.captureEnd;
+  document.getElementById('serverInfo').textContent = d.meta.serverAddr;
+  document.getElementById('clientInfo').textContent = d.meta.clientAddr;
+  document.getElementById('slowThresholdInput').value = d.meta.slowThresholdMs;
+  if (d.meta.isLive) document.getElementById('liveMode').style.display = 'block';
+
+  // Cards
+  document.getElementById('totalTx').textContent = s.totalTx.toLocaleString();
+  document.getElementById('avgLatency').innerHTML = s.avgLatencyMs.toFixed(2) + '<span class="unit">ms</span>';
+  document.getElementById('p50').innerHTML = s.p50Ms.toFixed(2) + '<span class="unit">ms</span>';
+  document.getElementById('p95').innerHTML = s.p95Ms.toFixed(2) + '<span class="unit">ms</span>';
+  document.getElementById('p99').innerHTML = s.p99Ms.toFixed(2) + '<span class="unit">ms</span>';
+  document.getElementById('maxLatency').innerHTML = s.maxLatencyMs.toFixed(2) + '<span class="unit">ms</span>';
+  document.getElementById('slowCount').innerHTML = s.slowCount.toLocaleString() + '<span class="unit">/ ' + s.totalTx.toLocaleString() + '</span>';
+  document.getElementById('qps').innerHTML = s.qps.toFixed(1) + '<span class="unit">/s</span>';
+  document.getElementById('avgReqLatency').innerHTML = s.avgReqLatencyMs.toFixed(2) + '<span class="unit">ms</span>';
+  document.getElementById('avgIdleGap').innerHTML = s.avgIdleGapMs.toFixed(2) + '<span class="unit">ms</span>';
+
+  // Percentile bar
+  document.querySelectorAll('.pct-item .pct-value')[0].textContent = s.p50Ms.toFixed(2) + 'ms';
+  document.querySelectorAll('.pct-item .pct-value')[1].textContent = s.p75Ms.toFixed(2) + 'ms';
+  document.querySelectorAll('.pct-item .pct-value')[2].textContent = s.p90Ms.toFixed(2) + 'ms';
+  document.querySelectorAll('.pct-item .pct-value')[3].textContent = s.p95Ms.toFixed(2) + 'ms';
+  document.querySelectorAll('.pct-item .pct-value')[4].textContent = s.p99Ms.toFixed(2) + 'ms';
+  document.querySelectorAll('.pct-item .pct-value')[5].textContent = s.p999Ms.toFixed(2) + 'ms';
+
+  // Column toggle listeners
+  document.querySelectorAll('#colToggle input[type="checkbox"]').forEach(cb => {
+    cb.addEventListener('change', function() {
+      renderAllHead();
+      filterAllTable();
+      filterSlowTable();
+    });
+  });
+
+  // Tables
+  renderSQLTypeTable();
+  renderPatternTable(d.signatureBreakdown);
+  renderClientTable(d.clientBreakdown);
+  filterSlowTable();
+  filterAllTable();
+}
+
+// Init - defer chart drawing until layout is ready
+document.addEventListener('DOMContentLoaded', function() {
+  const d = REPORT_DATA;
+  const s = d.summary;
+  populate();
+  requestAnimationFrame(function() {
+    drawHistogram(document.getElementById('histogram'), d.histogram);
+    drawPieChart(document.getElementById('pieChart'), s.explicitCount, s.autocommitCount);
+  });
+});
+</script>
+</body>
+</html>
